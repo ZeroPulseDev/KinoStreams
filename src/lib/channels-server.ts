@@ -3,6 +3,7 @@ import {
   BUILTIN_PUBLIC_PLAYLISTS,
   type BuiltinPublicPlaylist,
 } from '@/config/public-playlists';
+import { DEAD_OR_INVALID_STREAM_URL_RE } from '@/lib/live-guide';
 import {
   classifyChannelCategory,
   parseM3uPlaylistWithMeta,
@@ -389,6 +390,10 @@ export async function resolveAllChannelSources(options: {
 
   for (const ch of merged) {
     if (!ch.url) continue;
+    // Strip known dead/404/slate relays server-side so browsers don't waste time or memory on broken URLs
+    if (!ch.sourceId?.startsWith('custom-') && DEAD_OR_INVALID_STREAM_URL_RE.test(ch.url)) {
+      continue;
+    }
     // Deduplicate strictly by identical stream URL + exact channel ID so unrelated channels never collapse together
     const key = `id:${ch.id}::url:${ch.url}`;
     if (!seenKeys.has(key)) {

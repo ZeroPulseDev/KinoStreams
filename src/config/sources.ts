@@ -210,17 +210,18 @@ export function resolveVodSources(params: {
     }
   }
 
-  // Select default source: direct native HLS/MP4 wins when present; otherwise shielded VidZee / VidLink primary
+  // Select default source: direct native HLS/MP4 wins when present; otherwise sandbox-shielded VidZee primary
+  // (never let a stale unsandboxed preferredResolverId override the zero-popup sandboxed primary)
   if (sources.length > 0 && !sources.some((s) => s.isDefault)) {
-    const cleanPrimaryIds = new Set(['vidzee-wtf', 'vidlink-pro', 'vidrock-net', 'vidnest-fun']);
-    const preferred =
-      preferredResolverId && cleanPrimaryIds.has(preferredResolverId)
-        ? sources.find((s) => s.id === preferredResolverId)
-        : undefined;
+    const preferred = preferredResolverId
+      ? sources.find((s) => s.id === preferredResolverId && Boolean(s.sandbox))
+      : undefined;
     if (preferred) {
       preferred.isDefault = true;
     } else {
-      const shieldedDefault = sources.find((s) => s.id === 'vidzee-wtf');
+      const shieldedDefault =
+        sources.find((s) => s.id === 'vidzee-wtf') ||
+        sources.find((s) => Boolean(s.sandbox));
       if (shieldedDefault) {
         shieldedDefault.isDefault = true;
       } else {

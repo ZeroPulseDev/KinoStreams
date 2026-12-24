@@ -1,6 +1,7 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { FALLBACK_CHANNELS, generateFallbackEpg } from '@/config/fallback-streams';
 import {
   BUILTIN_SOURCE_STATES_KEY,
@@ -92,7 +93,20 @@ function buildInitialSchedules(): Record<string, EpgChannelSchedule> {
   return map;
 }
 
+function routeNeedsLiveChannels(pathname: string | null): boolean {
+  if (!pathname) return false;
+  return (
+    pathname.startsWith('/live') ||
+    pathname.startsWith('/sports') ||
+    pathname.startsWith('/watch/live') ||
+    pathname.startsWith('/watch/sports')
+  );
+}
+
 export function KinoProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const hasHydratedRemoteRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
   const [channels, setChannels] = useState<Channel[]>(FALLBACK_CHANNELS);
   const [epgSchedules, setEpgSchedules] = useState<Record<string, EpgChannelSchedule>>(
     buildInitialSchedules
@@ -117,6 +131,9 @@ export function KinoProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshChannels = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    hasHydratedRemoteRef.current = true;
     setChannelsLoading(true);
     try {
       const customSources = getCustomSources();
@@ -203,13 +220,24 @@ export function KinoProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Keep fallback channels on transient error
     } finally {
+      refreshInFlightRef.current = false;
       setChannelsLoading(false);
     }
   }, []);
 
+  // Lazily hydrate 4,000+ Live TV channels & EPG ONLY when visiting Live TV / Sports routes
+  // or opening Search / Source Manager so Movies, TV Shows, and Anime stay zero-lag.
+  useEffect(() => {
+    if (
+      !hasHydratedRemoteRef.current &&
+      (routeNeedsLiveChannels(pathname) || isSearchOpen || isSourcesOpen)
+    ) {
+      void refreshChannels();
+    }
+  }, [pathname, isSearchOpen, isSourcesOpen, refreshChannels]);
+
   useEffect(() => {
     syncLocalState();
-    void refreshChannels();
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => undefined);
@@ -222,7 +250,7 @@ export function KinoProvider({ children }: { children: React.ReactNode }) {
         detail?.key?.includes('custom_sources') ||
         detail?.key === M3U_SOURCES_STORAGE_KEY ||
         detail?.key === BUILTIN_SOURCE_STATES_KEY ||
-        detail?.key === 'scope'
+        (detail?.key === 'scope' && hasHydratedRemoteRef.current)
       ) {
         void refreshChannels();
       }

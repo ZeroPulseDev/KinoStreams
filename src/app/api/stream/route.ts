@@ -70,23 +70,22 @@ function isAllowedMediaContentType(contentType: string, pathname: string): boole
   return false;
 }
 
+// Only hosts empirically verified to serve `Access-Control-Allow-Origin: *` on all segments.
+// Pluto (`plutotv.net`), Amagi (`amagi.tv`), CloudFront, Akamai, and Wurl frequently return
+// restricted or missing CORS headers and MUST stay proxied through `/api/stream`.
 const DIRECT_CORS_SEGMENT_HOSTS = [
-  'plutotv.net',
-  'akamaized.net',
-  'akamaihd.net',
-  'wurl.tv',
-  'cloudfront.net',
-  'tubi.video',
   'mux.dev',
-  'playouts.now.amagi.tv',
   'tvsen6.aynaott.com',
   'live.field59.com',
+  'livestream.pbskids.org',
 ];
 
 const DIRECT_SEGMENT_EXTS = ['.ts', '.m4s', '.m4a', '.aac', '.mp4', '.vtt'];
 
 function canBypassSegmentProxy(
   resolved: URL,
+  baseUrl: URL,
+  upstreamWildcardCors: boolean,
   referer?: string | null,
   ua?: string | null,
   forceProxy = false
@@ -98,6 +97,9 @@ function canBypassSegmentProxy(
     return false;
   }
   const host = resolved.hostname.toLowerCase();
+  if (upstreamWildcardCors && host === baseUrl.hostname.toLowerCase()) {
+    return true;
+  }
   return DIRECT_CORS_SEGMENT_HOSTS.some(
     (allowed) => host === allowed || host.endsWith(`.${allowed}`)
   );
@@ -106,6 +108,7 @@ function canBypassSegmentProxy(
 function buildProxyLink(
   rawUri: string,
   baseUrl: URL,
+  upstreamWildcardCors: boolean,
   referer?: string | null,
   ua?: string | null,
   forceProxy = false
@@ -114,7 +117,16 @@ function buildProxyLink(
   if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
     return null;
   }
-  if (canBypassSegmentProxy(resolved, referer, ua, forceProxy)) {
+  if (
+    canBypassSegmentProxy(
+      resolved,
+      baseUrl,
+      upstreamWildcardCors,
+      referer,
+      ua,
+      forceProxy
+    )
+  ) {
     return resolved.toString();
   }
   const params = new URLSearchParams();
@@ -127,6 +139,7 @@ function buildProxyLink(
 function rewriteM3u8Manifest(
   manifest: string,
   baseUrl: URL,
+  upstreamWildcardCors: boolean,
   referer?: string | null,
   ua?: string | null
 ): string {
@@ -145,7 +158,14 @@ function rewriteM3u8Manifest(
       const keepTagProxied = /^#EXT-X-(?:KEY|MAP|MEDIA|STREAM-INF|I-FRAME-STREAM-INF)/i.test(line);
       const updated = line.replace(/URI="([^"]+)"/gi, (_match, uri: string) => {
         try {
-          const proxied = buildProxyLink(uri, baseUrl, referer, ua, keepTagProxied);
+          const proxied = buildProxyLink(
+            uri,
+            baseUrl,
+            upstreamWildcardCors,
+            referer,
+            ua,
+            keepTagProxied
+          );
           return proxied ? `URI="${proxied}"` : 'URI=""';
         } catch {
           return 'URI=""';
@@ -157,7 +177,13 @@ function rewriteM3u8Manifest(
 
     // Rewrite segment or sub-playlist URL line
     try {
-      const proxied = buildProxyLink(line, baseUrl, referer, ua);
+      const proxied = buildProxyLink(
+        line,
+        baseUrl,
+        upstreamWildcardCors,
+        referer,
+        ua
+      );
       if (proxied) {
         rewritten.push(proxied);
       }
@@ -284,10 +310,22 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const lowerFinalPath = finalUrl.pathname.toLowerCase();
+    const isBinaryMediaOrKey =
+      lowerFinalPath.endsWith('.key') ||
+      lowerFinalPath.endsWith('.ts') ||
+      lowerFinalPath.endsWith('.m4s') ||
+      lowerFinalPath.endsWith('.m4a') ||
+      lowerFinalPath.endsWith('.mp4') ||
+      lowerFinalPath.endsWith('.aac') ||
+      lowerFinalPath.endsWith('.vtt');
+
     const isManifest =
-      finalUrl.pathname.toLowerCase().endsWith('.m3u8') ||
-      contentType.toLowerCase().includes('mpegurl') ||
-      contentType.toLowerCase().includes('m3u');
+      !isBinaryMediaOrKey &&
+      (lowerFinalPath.endsWith('.m3u8') ||
+        lowerFinalPath.endsWith('.m3u') ||
+        contentType.toLowerCase().includes('mpegurl') ||
+        contentType.toLowerCase().includes('m3u'));
 
     if (isManifest) {
       const declaredLen = Number(upstream.headers.get('content-length') || '0');
@@ -306,7 +344,15 @@ export async function GET(request: NextRequest) {
       }
 
       if (text.trimStart().startsWith('#EXTM3U')) {
-        const rewritten = rewriteM3u8Manifest(text, finalUrl, referer, ua);
+        const upstreamWildcardCors =
+          upstream.headers.get('access-control-allow-origin')?.trim() === '*';
+        const rewritten = rewriteM3u8Manifest(
+          text,
+          finalUrl,
+          upstreamWildcardCors,
+          referer,
+          ua
+        );
         return new NextResponse(rewritten, {
           status: 200,
           headers: responseHeadersForOrigin(request, {

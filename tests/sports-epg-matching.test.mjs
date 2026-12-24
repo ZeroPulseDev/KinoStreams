@@ -1031,7 +1031,8 @@ test('Case (i): resolveAllChannelSources loads 300+ live channels across 8 publi
     'rec-pbs-kids',
     'rec-amc',
     'rec-cnn',
-    'rec-msnbc',
+    'rec-fox',
+    'rec-nfl-network',
     'rec-e-entertainment',
   ]) {
     const item = guide.items.find((i) => i.channel.id === expectedConnectedId);
@@ -1448,4 +1449,84 @@ test('Case (n): Generic numbered channels (Sport 1, Sports Pro 2, Arena 7) resol
   // Search by EPG show name or network resolves Sport 1 / Sports Pro 2
   const hits = searchAllLiveChannels(genericChannels, 'Inside the NBA', epgSchedules);
   assert.ok(hits.some((ch) => ch.id === 'rec-tnt' || ch.id === 'm3u-sports-pro-2'));
+});
+
+test('Case (o): Sandboxed VidZee beats stale unsandboxed preference, CORS hosts proxy cleanly, and FOX/CNN/AMC resolve', () => {
+  const { resolveVodSources } = loadTsModule(path.join(SRC_DIR, 'config', 'sources.ts'));
+  const { shouldProxyStreamUrl } = loadTsModule(path.join(SRC_DIR, 'lib', 'utils.ts'));
+  const { normalizeSportsMatch } = loadTsModule(
+    path.join(SRC_DIR, 'lib', 'sports-networks.ts')
+  );
+
+  // Stale unsandboxed vidlink-pro preference must never override sandboxed VidZee default
+  const tvSources = resolveVodSources({
+    id: '1396',
+    type: 'series',
+    tmdbId: 1396,
+    season: 1,
+    episode: 1,
+    preferredResolverId: 'vidlink-pro',
+  });
+  const defaultTv = tvSources.find((s) => s.isDefault);
+  assert.equal(defaultTv?.id, 'vidzee-wtf');
+  assert.equal(defaultTv?.sandbox, true);
+
+  const movieSources = resolveVodSources({
+    id: '27205',
+    type: 'movie',
+    tmdbId: 27205,
+    preferredResolverId: 'vidlink-pro',
+  });
+  const defaultMovie = movieSources.find((s) => s.isDefault);
+  assert.equal(defaultMovie?.id, 'vidzee-wtf');
+  assert.equal(defaultMovie?.sandbox, true);
+
+  // CORS-restricted FAST CDNs must proxy immediately; wildcard-CORS HTTPS feeds stay direct
+  assert.equal(shouldProxyStreamUrl('https://jmp2.uk/plu-5ced7d5df64be98e07ed47b6.m3u8'), true);
+  assert.equal(shouldProxyStreamUrl('https://nhl-firetv.amagi.tv/playlist.m3u8'), true);
+  assert.equal(shouldProxyStreamUrl('https://d4whmvwm0rdvi.cloudfront.net/10007/99993008/hls/master.m3u8'), true);
+  assert.equal(shouldProxyStreamUrl('http://23.237.104.27:8080/USA_ESPN1/index.m3u8'), true);
+  assert.equal(shouldProxyStreamUrl('https://tvsen6.aynaott.com/nbatv/index.m3u8'), false);
+
+  // National FOX NFL game resolves working FOX broadcast without matching Peacock
+  const foxNflMatch = normalizeSportsMatch({
+    id: 'nfl-lar-sea-fox',
+    league: 'NFL',
+    name: 'Los Angeles Rams at Seattle Seahawks',
+    shortName: 'LAR @ SEA',
+    statusState: 'in',
+    statusText: 'LIVE Q2',
+    date: new Date().toISOString(),
+    broadcast: 'Fox',
+    awayTeam: { id: 'lar', name: 'Los Angeles Rams', shortName: 'Rams', abbreviation: 'LAR', color: '#003594' },
+    homeTeam: { id: 'sea', name: 'Seattle Seahawks', shortName: 'Seahawks', abbreviation: 'SEA', color: '#002244' },
+  });
+  const foxRes = resolveSportsMatchStreamSources({
+    match: foxNflMatch,
+    channels: MAJOR_NETWORK_CHANNELS,
+    epgSchedules: {},
+  });
+  assert.ok(foxRes.streams.length >= 1, 'National FOX game must auto-resolve working FOX feed');
+  assert.equal(foxRes.streams[0].url, 'http://23.237.104.27:8080/USA_FOX/index.m3u8');
+
+  // Curated TNT, CNN, AMC, ESPN, NFL Network resolve healthy feeds and FS2 blocks mislabeled USA_FS1
+  const guide = buildRecommendedGuide([
+    ...FALLBACK_CHANNELS,
+    {
+      id: 'mislabeled-fs2',
+      name: 'Fox Sports 2 (1080p)',
+      group: 'Sports',
+      category: 'sports',
+      url: 'http://23.237.104.27:8080/USA_FS1/index.m3u8',
+      sourceId: 'builtin-iptv-org-us',
+      isLive: true,
+    },
+  ]);
+  for (const id of ['rec-espn', 'rec-tbs', 'rec-nfl-network', 'rec-nba-tv', 'rec-cnn', 'rec-amc', 'rec-fox']) {
+    const item = guide.items.find((i) => i.def.id === id);
+    assert.ok(item?.connected, `Expected ${id} to be connected`);
+    assert.equal(/tvsen6\.aynaott\.com\/(?:amc|cnn|msnbc)\//i.test(item.channel.url), false);
+  }
+  const fs2 = guide.items.find((i) => i.def.id === 'rec-fs2');
+  assert.equal(/usa_fs1/i.test(fs2?.channel.url || ''), false);
 });

@@ -255,18 +255,26 @@ export function VideoPlayer({
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [customStreamUrl, setCustomStreamUrl] = useState('');
 
-  // 10-second auto-next countdown pill state
+  // 5-second auto-next countdown pill state (TV shows — native video + embed postMessage)
+  const [autoNextEnabled, setAutoNextEnabled] = useState(true);
   const [autoNextSeconds, setAutoNextSeconds] = useState<number | null>(null);
   const [autoNextDismissed, setAutoNextDismissed] = useState(false);
+  const autoNextEnabledRef = useRef(autoNextEnabled);
+  autoNextEnabledRef.current = autoNextEnabled;
+  const autoNextDismissedRef = useRef(autoNextDismissed);
+  autoNextDismissedRef.current = autoNextDismissed;
+  const autoNextSecondsRef = useRef(autoNextSeconds);
+  autoNextSecondsRef.current = autoNextSeconds;
 
   const persistPreferredCinemaServer = useCallback(
     (sourceId?: string) => {
       if (
         !isAnime &&
         (mediaType === 'movie' || mediaType === 'series') &&
+        sourceId === 'vidzee-wtf' &&
         isCinemaVodResolverId(sourceId)
       ) {
-        setPreferredCinemaServer(sourceId!);
+        setPreferredCinemaServer(sourceId);
       }
     },
     [isAnime, mediaType]
@@ -722,17 +730,125 @@ export function VideoPlayer({
     return () => clearTimeout(timer);
   }, [activeSourceId, activeSourceUrl, sourceReady, errorMsg, isAnime, mediaType, isLive]);
 
-  // Remember the last clean primary Cinema server selection once loaded cleanly
+  // Remember the clean sandbox-shielded primary Cinema server once loaded
   useEffect(() => {
-    if (
-      sourceReady &&
-      (activeSource?.id === 'vidsrc-me' || activeSource?.id === 'vidlink-pro')
-    ) {
+    if (sourceReady && activeSource?.id === 'vidzee-wtf') {
       persistPreferredCinemaServer(activeSource.id);
     }
   }, [sourceReady, activeSource?.id, persistPreferredCinemaServer]);
 
-  // Auto-next 10s countdown tick
+  // Listen to embed player postMessage telemetry (`PLAYER_EVENT` / `MEDIA_DATA`) so TV shows
+  // automatically launch the 5-second Auto-Next countdown when an episode finishes or reaches credits.
+  useEffect(() => {
+    if (activeSourceFormat !== 'embed' || isLive) return;
+
+    const triggerFiveSecondAutoNext = () => {
+      if (
+        mediaType !== 'series' ||
+        !hasNextEpisode ||
+        !onNextEpisode ||
+        !autoNextEnabledRef.current ||
+        autoNextDismissedRef.current ||
+        autoNextSecondsRef.current !== null
+      ) {
+        return;
+      }
+      setAutoNextSeconds(5);
+    };
+
+    const handleEmbedMessage = (event: MessageEvent) => {
+      if (!event.origin) return;
+      let originHost = '';
+      try {
+        originHost = new URL(event.origin).hostname.toLowerCase();
+      } catch {
+        return;
+      }
+      const isKnownEmbedOrigin =
+        originHost.endsWith('vidzee.wtf') ||
+        originHost.endsWith('vidlink.pro') ||
+        originHost.endsWith('vidrock.net') ||
+        originHost.endsWith('vidnest.fun') ||
+        originHost.endsWith('vidsrc.cc') ||
+        originHost.endsWith('vidsrc.to');
+      if (!isKnownEmbedOrigin) return;
+
+      let payload: unknown = event.data;
+      if (typeof payload === 'string') {
+        if (!payload.startsWith('{')) return;
+        try {
+          payload = JSON.parse(payload);
+        } catch {
+          return;
+        }
+      }
+      if (!payload || typeof payload !== 'object') return;
+      const msg = payload as {
+        type?: string;
+        event?: string;
+        data?: {
+          event?: string;
+          currentTime?: number;
+          duration?: number;
+          [key: string]: unknown;
+        };
+      };
+
+      const evName = (msg.data?.event || msg.event || '').toLowerCase();
+      const ct = Number(msg.data?.currentTime);
+      const dur = Number(msg.data?.duration);
+
+      if (Number.isFinite(ct) && ct >= 0) {
+        currentTimeRef.current = ct;
+      }
+      if (Number.isFinite(dur) && dur > 0) {
+        durationRef.current = dur;
+      }
+
+      if (evName === 'play') {
+        setPlaying(true);
+        setSourceReady(true);
+        setBuffering(false);
+      } else if (evName === 'pause') {
+        setPlaying(false);
+      } else if (evName === 'ended' || evName === 'complete') {
+        triggerFiveSecondAutoNext();
+      } else if (
+        Number.isFinite(dur) &&
+        dur > 60 &&
+        Number.isFinite(ct) &&
+        ct > 0 &&
+        dur - ct <= 12
+      ) {
+        triggerFiveSecondAutoNext();
+      } else if (msg.type === 'MEDIA_DATA' && msg.data && typeof msg.data === 'object') {
+        const mediaEntry = Object.values(msg.data).find(
+          (v): v is { progress?: { watched?: number; duration?: number } } =>
+            Boolean(v && typeof v === 'object' && 'progress' in (v as object))
+        );
+        const watched = Number(mediaEntry?.progress?.watched);
+        const total = Number(mediaEntry?.progress?.duration);
+        if (Number.isFinite(watched) && watched > 0) currentTimeRef.current = watched;
+        if (Number.isFinite(total) && total > 0) durationRef.current = total;
+        if (
+          Number.isFinite(total) &&
+          total > 60 &&
+          Number.isFinite(watched) &&
+          watched > 0 &&
+          total - watched <= 12
+        ) {
+          triggerFiveSecondAutoNext();
+        }
+      }
+    };
+
+    window.addEventListener('message', handleEmbedMessage);
+    return () => {
+      window.removeEventListener('message', handleEmbedMessage);
+    };
+  }, [activeSourceFormat, isLive, mediaType, hasNextEpisode, onNextEpisode]);
+
+  // Auto-next 5s countdown tick
   useEffect(() => {
     if (autoNextSeconds === null || !hasNextEpisode || !onNextEpisode) return;
     if (autoNextSeconds <= 0) {
@@ -1380,6 +1496,26 @@ export function VideoPlayer({
                   No direct Tier 1 EPG/team feed or matching official broadcaster channel ({matchup.broadcast || 'scheduled network'}) is available yet. Browse your imported feeds or connect an M3U playlist + XMLTV guide.
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 sm:mt-5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const leagueTarget =
+                        matchup.league === 'NBA'
+                          ? '/watch/sports/rec-nba-tv'
+                          : matchup.league === 'NFL'
+                          ? '/watch/sports/rec-nfl-network'
+                          : matchup.league === 'MLB'
+                          ? '/watch/sports/rec-mlb-network'
+                          : matchup.league === 'UFC'
+                          ? '/watch/sports/rec-ufc-network'
+                          : '/watch/sports/rec-cbs-sports-hq';
+                      router.push(leagueTarget);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#f59e0b] px-5 py-2.5 text-xs font-semibold text-[#09090b] shadow-[0_0_24px_rgba(245,158,11,0.28)] transition hover:bg-[#fbbf24] active:scale-95"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    Watch {matchup.league} Live Network
+                  </button>
                   {onBrowseImportedFeeds && (
                     <button
                       type="button"
@@ -1388,6 +1524,16 @@ export function VideoPlayer({
                     >
                       <Server className="h-3.5 w-3.5" />
                       Browse Imported Feeds ({importedFeedsCount})
+                    </button>
+                  )}
+                  {onAddCustomStreamUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomInput(true)}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/15 bg-[#080809] px-4 py-2.5 text-xs font-semibold text-[#FAFAFA] transition hover:border-[#f59e0b]/50"
+                    >
+                      <Link2 className="h-3.5 w-3.5 text-[#f59e0b]" />
+                      Paste Game .m3u8
                     </button>
                   )}
                   {onOpenSources && (
@@ -1540,17 +1686,24 @@ export function VideoPlayer({
                 if (
                   !isLive &&
                   hasNextEpisode &&
+                  autoNextEnabled &&
                   !autoNextDismissed &&
                   autoNextSeconds === null &&
                   Number.isFinite(d) &&
                   d > 30 &&
                   d - t <= 12
                 ) {
-                  setAutoNextSeconds(10);
+                  setAutoNextSeconds(5);
                 }
               }}
               onEnded={() => {
-                if (!isLive && hasNextEpisode && !autoNextDismissed && autoNextSeconds === null) {
+                if (
+                  !isLive &&
+                  hasNextEpisode &&
+                  autoNextEnabled &&
+                  !autoNextDismissed &&
+                  autoNextSeconds === null
+                ) {
                   setAutoNextSeconds(5);
                 }
               }}
@@ -1611,7 +1764,7 @@ export function VideoPlayer({
               </div>
             )}
 
-            {/* Error Overlay */}
+                {/* Error Overlay */}
             {errorMsg && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#080809]/90 px-6 text-center backdrop-blur-md">
                 <AlertCircle className="h-10 w-10 text-[#EF4444]" />
@@ -1629,6 +1782,41 @@ export function VideoPlayer({
               </div>
             )}
           </>
+        )}
+
+        {/* Floating 5-Second Auto-Next Countdown Card (visible only during active episode countdown) */}
+        {autoNextSeconds !== null && hasNextEpisode && onNextEpisode && (
+          <div className="absolute right-4 bottom-4 z-30 flex items-center gap-3 rounded-xl border border-[#f59e0b]/55 bg-[#09090b]/95 px-4 py-3 shadow-2xl backdrop-blur-md">
+            <div className="text-left">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#f59e0b]">
+                Up Next
+              </p>
+              <p className="mt-0.5 text-xs font-semibold text-[#FAFAFA]">
+                {nextEpisodeLabel || 'Next Episode'} in{' '}
+                <span className="tabular-nums text-[#f59e0b]">{autoNextSeconds}s</span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoNextSeconds(null);
+                onNextEpisode();
+              }}
+              className="min-h-[36px] rounded-full bg-[#f59e0b] px-3.5 text-xs font-semibold text-[#09090b] transition hover:bg-[#fbbf24]"
+            >
+              Play Now
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoNextSeconds(null);
+                setAutoNextDismissed(true);
+              }}
+              className="min-h-[36px] rounded-full border border-white/15 px-3 text-xs font-medium text-[#A1A1AA] transition hover:text-[#FAFAFA]"
+            >
+              Cancel
+            </button>
+          </div>
         )}
         </div>
 
@@ -2082,15 +2270,40 @@ export function VideoPlayer({
                 )}
 
                 {hasNextEpisode && onNextEpisode && (
-                  <button
-                    type="button"
-                    onClick={onNextEpisode}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/15 bg-[#080809] px-3.5 text-xs font-semibold text-[#e4e4e7] transition hover:border-[#e50935]/60 hover:bg-[#FAFAFA] hover:text-[#080809] active:scale-95"
-                  >
-                    <SkipForward className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Next Episode</span>
-                    <span className="sm:hidden">Next</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoNextEnabled((prev) => {
+                          const next = !prev;
+                          if (!next) {
+                            setAutoNextSeconds(null);
+                          } else {
+                            setAutoNextDismissed(false);
+                          }
+                          return next;
+                        });
+                      }}
+                      title="Automatically play next episode in 5 seconds when current episode finishes"
+                      className={cn(
+                        'inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition',
+                        autoNextEnabled
+                          ? 'border-[#f59e0b]/45 bg-[#f59e0b]/12 text-[#f59e0b]'
+                          : 'border-white/15 bg-[#080809] text-[#A1A1AA] hover:text-[#FAFAFA]'
+                      )}
+                    >
+                      <span>{autoNextEnabled ? 'Auto-Next 5s' : 'Auto-Next Off'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onNextEpisode}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/15 bg-[#080809] px-3.5 text-xs font-semibold text-[#e4e4e7] transition hover:border-[#e50935]/60 hover:bg-[#FAFAFA] hover:text-[#080809] active:scale-95"
+                    >
+                      <SkipForward className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Next Episode</span>
+                      <span className="sm:hidden">Next</span>
+                    </button>
+                  </>
                 )}
 
                 <button

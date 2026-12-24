@@ -904,8 +904,8 @@ export const RECOMMENDED_CHANNELS: RecommendedChannelDef[] = [
     subtitle: 'Global News Network',
     description: '24/7 breaking global news, live correspondents, and political analysis.',
     tvgId: 'CNN.us',
-    matchPhrases: ['cnn', 'cnn us', 'cnn international'],
-    excludePhrases: ['cnn en espanol'],
+    matchPhrases: ['cnn', 'cnn us', 'cnn international', 'cnn headlines'],
+    excludePhrases: ['cnn en espanol', 'cnn noticias'],
   },
   {
     id: 'rec-fox-news',
@@ -1077,8 +1077,8 @@ function isForeignNonEnglishFeed(ch: Channel, defId: string): boolean {
   return false;
 }
 
-const DEAD_OR_INVALID_STREAM_URL_RE =
-  /\/\/(?:41\.205\.93\.154|23\.237\.104\.106|tvsen7\.aynascope\.net|tvsen5\.aynascope\.net|89\.187\.179\.148|212\.5\.144\.156|198\.58\.104\.90|barinaslive1\.boldmss\.com|bantel-cdn1\.iptvperu\.tv|lb\.iptvnetwork\.net|cache0\.wonvt\.st|200\.32\.231\.178|168\.228\.44\.241:9998|158\.172\.155\.130|190\.83\.2\.182|38\.211\.118\.56|103\.253\.74\.210|comedydynamics-plex-ingest\.cinedigm\.com)\b|\/slate\/|1a352414-3a30-4f42-b14b-c091d02a5e45|8d1f164d-34ef-4f70-b948-ae33826a0aaa|tvsen6\.aynaott\.com\/foxnews\/|\.mpd(?:\?|$)/i;
+export const DEAD_OR_INVALID_STREAM_URL_RE =
+  /\/\/(?:41\.205\.93\.154|23\.237\.104\.106|tvsen7\.aynascope\.net|tvsen5\.aynascope\.net|89\.187\.179\.148|212\.5\.144\.156|198\.58\.104\.90|barinaslive1\.boldmss\.com|bantel-cdn1\.iptvperu\.tv|lb\.iptvnetwork\.net|cache0\.wonvt\.st|200\.32\.231\.178|168\.228\.44\.241:9998|158\.172\.155\.130|190\.83\.2\.182|38\.211\.118\.56|103\.253\.74\.210|comedydynamics-plex-ingest\.cinedigm\.com|p14\.usnlive\.com)\b|\/slate\/|1a352414-3a30-4f42-b14b-c091d02a5e45|8d1f164d-34ef-4f70-b948-ae33826a0aaa|tvsen6\.aynaott\.com\/(?:foxnews|amc|cnn|msnbc)\/|\.mpd(?:\?|$)/i;
 
 /**
  * Signature currently-airing EPG programme keywords used when M3U providers
@@ -1173,6 +1173,8 @@ function scoreChannelAgainstDef(
 ): { score: number; epgProgramTitle?: string } {
   if (!ch.url || !ch.url.trim()) return { score: 0 };
   if (DEAD_OR_INVALID_STREAM_URL_RE.test(ch.url)) return { score: 0 };
+  // Never bind mislabeled upstream USA_FS1 feed onto FS2
+  if (def.id === 'rec-fs2' && /\/usa_fs1\b/i.test(ch.url)) return { score: 0 };
   if (isForeignNonEnglishFeed(ch, def.id)) return { score: 0 };
 
   const rawName = (ch.name || '').trim();
@@ -1287,16 +1289,16 @@ function scoreChannelAgainstDef(
     score -= 35;
   }
 
-  // Prioritize verified HTTPS live CDNs ahead of rate-limited or raw HTTP relays
+  // Prioritize verified high-uptime HTTPS CDNs and proven live relays ahead of flaky/rate-limited tokens
   const streamUrlLower = ch.url.toLowerCase();
   if (
-    /(?:tvsen6\.aynaott\.com|content\.uplynk\.com|live\.field59\.com)/.test(
+    /(?:tvsen6\.aynaott\.com|content\.uplynk\.com|live\.field59\.com|livestream\.pbskids\.org|radiovid\.foxnews\.com)/.test(
       streamUrlLower
     )
   ) {
     score += 75;
   } else if (/epg\.provider\.plex\.tv/.test(streamUrlLower)) {
-    score -= 25;
+    score -= 60;
   } else if (/(?:amg01942-amg01942c6|kirobreaking-ono|fox4dallaskdfw)/.test(streamUrlLower)) {
     score -= 45;
   } else if (
@@ -1304,6 +1306,8 @@ function scoreChannelAgainstDef(
       streamUrlLower
     )
   ) {
+    score += 55;
+  } else if (/(?:23\.237\.104\.27|edge02\.cdn\.omxx\.net|85\.237\.89\.160)/.test(streamUrlLower)) {
     score += 45;
   } else if (streamUrlLower.startsWith('https://')) {
     score += 20;

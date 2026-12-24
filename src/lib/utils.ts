@@ -20,13 +20,16 @@ export function buildStreamProxyUrl(
 const CORS_RESTRICTED_HLS_HOSTS = [
   'jmp2.uk',
   'pluto.tv',
-  'nhl-firetv.amagi.tv',
+  'plutotv.net',
+  'amagi.tv',
+  'wurl.tv',
+  'cloudfront.net',
+  'akamaized.net',
+  'akamaihd.net',
   'epg.provider.plex.tv',
-  'd4whmvwm0rdvi.cloudfront.net',
-  'd368vp0qqzvkid.cloudfront.net',
-  'lds-timeline-rakuten.amagi.tv',
   'fast.nbcuni.com',
   'mediatailor.us-east-1.amazonaws.com',
+  'dai.google.com',
 ];
 
 /**
